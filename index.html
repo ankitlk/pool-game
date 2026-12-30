@@ -17,10 +17,11 @@ input[type=range]{width:min(42vw,240px);accent-color:#ffd23f}
 #spin{width:54px;height:54px;border-radius:50%;background:#fff;position:relative;touch-action:none}
 #dot{position:absolute;width:12px;height:12px;border-radius:50%;background:#e63946;left:21px;top:21px;pointer-events:none}
 </style></head><body>
-<header><span class="p" id="p0"></span><select id="mode" aria-label="Game mode"><option value="cpu">Vs computer</option><option value="two">2 players, 1 device</option></select><button id="view">Top view</button><button id="new">New rack</button><span class="p" id="p1"></span><div id="msg" aria-live="polite"></div></header>
+<header><span class="p" id="p0"></span><select id="mode" aria-label="Game mode"><option value="cpu">Vs computer</option><option value="two">2 players, 1 device</option></select><button id="view">Top view</button><button id="online">Play online</button><button id="new">New rack</button><span class="p" id="p1"></span><div id="msg" aria-live="polite"></div></header>
 <div id="wrap"><canvas id="c"></canvas></div>
 <footer><div id="spin" title="Spin: where the tip hits the white ball"><div id="dot"></div></div><label>Power <input type="range" id="pow" min="5" max="100" value="60"></label><button id="shoot">Shoot</button></footer>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
 <script>
 const W=2540,H=1270,R=28.6,G=9810,VMAX=7500,$=i=>document.getElementById(i);
 const COL=['#fffdf4','#f4c20d','#1f5fd0','#d9302c','#6b33a8','#f07c12','#178a4c','#8c2332','#151515'];
@@ -34,8 +35,8 @@ function reset(){
  balls=[ball(0,W*.25,H/2)];const order=[1,9,2,10,8,3,11,7,14,4,5,13,15,6,12];let k=0;
  for(let r=0;r<5;r++)for(let i=0;i<=r;i++)balls.push(ball(order[k++],W*.72+r*R*1.74,H/2+(i-r/2)*R*2.01+(Math.random()-.5)*.4));
  balls.sort((a,b)=>a.n-b.n);turn=0;group=[0,0];aim=0;state='aim';hand=false;broke=false;ai=null;hud('Swipe left or right to aim, then press Shoot.')}
-const pname=p=>$('mode').value=='cpu'?(p?'Computer':'You'):'Player '+(p+1);
-const isCpu=()=>turn==1&&$('mode').value=='cpu';
+const pname=p=>net?(p==net.me?'You':'Friend'):$('mode').value=='cpu'?(p?'Computer':'You'):'Player '+(p+1);
+const isCpu=()=>net?!net.ready||turn!=net.me:turn==1&&$('mode').value=='cpu';
 function hud(m){if(m)$('msg').textContent=m;for(const p of[0,1]){const g=group[p];$('p'+p).textContent=pname(p)+(g?(g==1?': solids':': stripes'):'');$('p'+p).classList.toggle('on',p==turn&&state!='over')}
  $('shoot').disabled=state!='aim'||isCpu();$('shoot').textContent=hand?'Place ball':'Shoot'}
 function strike(p){
@@ -72,7 +73,7 @@ function resolve(){
  const foul=p.includes(0)||shot.first===null||(broke&&!before.includes(shot.first));
  if(p.includes(8)){
   if(!broke){const e=balls[8];e.in=true;e.x=W*.72;e.y=H/2;while(balls.some(b=>b!=e&&b.in&&Math.hypot(b.x-e.x,b.y-e.y)<2*R))e.x+=R/2;p.splice(p.indexOf(8),1)}
-  else{const win=on8&&!foul?turn:1-turn;state='over';return hud(pname(win)+(pname(win)=='You'?' win!':' wins!')+' Press New rack.')}}
+  else{const win=on8&&!foul?turn:1-turn;state='over';winner=win;return hud(pname(win)+(pname(win)=='You'?' win!':' wins!')+' Press New rack.')}}
  const obj=p.filter(n=>n&&n!=8);
  if(broke&&!foul&&!g&&obj.length){group[turn]=obj[0]<8?1:2;group[1-turn]=3-group[turn]}
  const mine=obj.some(n=>!group[turn]||(group[turn]==1?n<8:n>8));
@@ -189,18 +190,44 @@ cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);drag(e,true)};cv.onpointe
 $('view').onclick=()=>{ovh=!ovh;$('view').textContent=ovh?'Player view':'Top view'};
 function dot(){$('dot').style.left=21+spin.x*20+'px';$('dot').style.top=21-spin.y*20+'px'}
 $('spin').onpointerdown=$('spin').onpointermove=e=>{if(e.type=='pointermove'&&!e.buttons)return;const r=$('spin').getBoundingClientRect();let a=(e.clientX-r.left)/27-1,b=1-(e.clientY-r.top)/27;const l=Math.max(1,Math.hypot(a,b));spin={x:a/l,y:b/l};dot()};
-function shoot(){if(state!='aim'||isCpu())return;if(hand){hand=false;return hud('Now aim and shoot.')}before=legal(turn).map(b=>b.n);strike($('pow').value/100)}
-$('shoot').onclick=shoot;$('new').onclick=reset;$('mode').onchange=reset;
+function shoot(){if(state!='aim'||isCpu())return;if(hand){hand=false;return hud('Now aim and shoot.')}before=legal(turn).map(b=>b.n);const p=$('pow').value/100;send({t:'shot',aim,p,spin,x:cue().x,y:cue().y});strike(p)}
+$('shoot').onclick=shoot;$('new').onclick=()=>{if(net&&net.me)return hud('Only the room creator can start a new rack.');reset();if(net){q=[];send(snap(true));hud(pname(turn)+(turn==net.me?'r':'\u2019s')+' turn')}};
+$('mode').onchange=()=>{leave();reset()};$('online').onclick=online;
 onkeydown=e=>{if(isCpu()||state!='aim')return;if(e.key=='ArrowLeft')aim-=e.shiftKey?.002:.02;if(e.key=='ArrowRight')aim+=e.shiftKey?.002:.02;if(e.code=='Space'){e.preventDefault();shoot()}};
 let last=0,acc=0;
 function loop(t){const dt=Math.min(.05,(t-last)/1000);last=t;pull=0;
- if(state=='aim'&&isCpu()){if(!ai)think();ai.t+=dt;const k=Math.min(1,ai.t/2),d=Math.atan2(Math.sin(ai.a-ai.from),Math.cos(ai.a-ai.from));
+ if(state=='aim'&&isCpu()&&!net){if(!ai)think();ai.t+=dt;const k=Math.min(1,ai.t/2),d=Math.atan2(Math.sin(ai.a-ai.from),Math.cos(ai.a-ai.from));
   aim=ai.from+d*k+Math.sin(ai.t*6)*.12*(1-k);
   if(ai.t>2)pull=Math.min(1,(ai.t-2)/.6)*ai.p;
   if(ai.t>2.8){aim=ai.a;before=legal(turn).map(b=>b.n);const p=ai.p;ai=null;spin={x:0,y:0};strike(p)}}
  else if(state=='aim')pull=0;
  if(state=='roll'){acc+=dt;while(acc>=.0005){step(.0005);acc-=.0005}
-  if(balls.every(b=>!b.in||!spd(b)&&Math.hypot(b.wx,b.wy)*R<1)){acc=0;resolve()}}
- draw(t);requestAnimationFrame(loop)}
+  if(balls.every(b=>!b.in||!spd(b)&&Math.hypot(b.wx,b.wy)*R<1)){acc=0;settle()}}
+ sync(t);draw(t);requestAnimationFrame(loop)}
+const SERVER='https://pool-server-ikml.onrender.com/';
+let net=null,q=[],winner=0,sent=0;
+const send=m=>{if(net&&net.ready)net.s.emit('game',m)};
+const still=()=>balls.every(b=>!b.in||!spd(b)&&Math.hypot(b.wx,b.wy)*R<1);
+const snap=force=>({t:'state',force,balls:balls.map(b=>({...b})),turn,group:[...group],state,hand,broke,winner});
+const turnText=()=>state=='over'?pname(winner)+(winner==net.me?' win!':' wins!'):(hand?'Foul. ':'')+pname(turn)+(turn==net.me?'r':'\u2019s')+' turn';
+function settle(){if(net&&turn!=net.me)return;resolve();send(snap(false))}
+function load(m){balls=m.balls;turn=m.turn;group=m.group;state=m.state;hand=m.hand;broke=m.broke;winner=m.winner;acc=0;spin={x:0,y:0};dot();hud(turnText())}
+function receive(m){if(m.t=='aim'){if(state=='aim'&&!q.length&&turn!=net.me){aim=m.aim;hand=m.hand;cue().x=m.x;cue().y=m.y}}else{if(m.force)q=[];q.push(m)}}
+function sync(t){if(!net)return;const m=q[0];
+ if(m&&m.t=='shot'&&state=='aim'){q.shift();cue().x=m.x;cue().y=m.y;hand=false;aim=m.aim;spin=m.spin;before=legal(turn).map(b=>b.n);strike(m.p)}
+ else if(m&&m.t=='state'&&(m.force||state!='roll'||still())){q.shift();load(m)}
+ if(state=='aim'&&turn==net.me&&t-sent>80){sent=t;send({t:'aim',aim,hand,x:cue().x,y:cue().y})}}
+function leave(){if(net){net.s.disconnect();net=null;q=[]}}
+function online(){
+ if(!window.io)return hud('Online files did not load. Check your internet.');
+ const code=prompt('Enter a room code to join. Leave it empty to create a new room.');if(code===null)return;
+ leave();reset();const s=io(SERVER);net={s,me:code.trim()?1:0,ready:false};hud('Connecting to the server\u2026');
+ const done=r=>{if(r.error){leave();reset();return hud(r.error)}if(!net.ready)hud('Room code: '+r.code+'. Waiting for your friend\u2026')};
+ s.once('connect',()=>code.trim()?s.emit('join',code.trim(),done):s.emit('create',done));
+ s.on('connect_error',()=>hud('Cannot reach the server. Is it running?'));
+ s.on('start',()=>{net.ready=true;hud(turnText());if(!net.me)send(snap(true))});
+ s.on('game',receive);
+ s.on('disconnect',()=>{leave();reset();hud('Connection lost. Press Play online to try again.')});
+ s.on('left',()=>{leave();reset();hud('Your friend left. Press Play online to start again.')})}
 reset();requestAnimationFrame(loop);
 </script></body></html>
